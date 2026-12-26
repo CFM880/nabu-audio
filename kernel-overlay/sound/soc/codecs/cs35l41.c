@@ -1251,14 +1251,29 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 	usleep_range(2000, 2100);
 
 	/*
-	 * nabu: on PM8150B all four amps share the reset line and their OTP boot
-	 * after a cold reset can take slightly over 100 ms, which made the first
-	 * amp (0x40) fail probe with -ETIMEDOUT and kept the whole sound card from
-	 * registering.  Give OTP boot 500 ms before giving up.
+	 * nabu: on PM8150B all four amps share the reset line.  The first amp
+	 * (0x40) probes very early after boot and its reset pulse can leave the
+	 * OTP_BOOT_DONE bit unset, failing the whole Speaker Playback DAI link.
+	 * A second reset pulse a little later reliably boots the amps, so retry
+	 * before giving up on this shared-reset master.
 	 */
-	ret = regmap_read_poll_timeout(cs35l41->regmap, CS35L41_IRQ1_STATUS4,
-				       int_status, int_status & CS35L41_OTP_BOOT_DONE,
-				       1000, 500000);
+	for (i = 0; i < 3; i++) {
+		ret = regmap_read_poll_timeout(cs35l41->regmap, CS35L41_IRQ1_STATUS4,
+					       int_status,
+					       int_status & CS35L41_OTP_BOOT_DONE,
+					       1000, 500000);
+		if (!ret)
+			break;
+		if (!cs35l41->reset_gpio)
+			break;
+
+		dev_info(cs35l41->dev,
+			 "OTP_BOOT_DONE timeout, retrying reset (%u)\n", i + 1);
+		gpiod_set_value_cansleep(cs35l41->reset_gpio, 0);
+		usleep_range(2000, 2100);
+		gpiod_set_value_cansleep(cs35l41->reset_gpio, 1);
+		usleep_range(2000, 2100);
+	}
 	if (ret) {
 		dev_err_probe(cs35l41->dev, ret,
 			      "Failed waiting for OTP_BOOT_DONE\n");
